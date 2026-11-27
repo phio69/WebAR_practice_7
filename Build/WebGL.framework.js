@@ -134,7 +134,8 @@ void main()
         }
         this.SendTouchEvent = function(JSEventsObject, eventName, target, changedTouches) {
           var touchEvent = new XRTouchEvent(eventName, target, this.touches, this.touches, changedTouches);
-          JSEventsObject.eventHandlers[this.eventsNamesToIDs[eventName]].eventListenerFunc(touchEvent);
+          var handler = JSEventsObject.eventHandlers[this.eventsNamesToIDs[eventName]];
+          if (handler) handler.eventListenerFunc(touchEvent);
         }
       }
       
@@ -347,6 +348,8 @@ void main()
         this.gameModule = null;
         this.polyfill = null;
         this.didNotifyUnity = false;
+        this.arRequestPending = false;
+        this.startupTimer = null;
         this.isARSupported = false;
         this.isVRSupported = false;
         this.onInputEvent = null;
@@ -373,9 +376,8 @@ void main()
       XRManager.prototype.dispatchQueuedTouchEvents = function () {
         while (this.touchEventQueue.length > 0) {
           var touchEvent = this.touchEventQueue.shift();
-          this.JSEventsObject.eventHandlers[
-            this.xrData.eventsNamesToIDs[touchEvent.type]
-          ].eventListenerFunc(touchEvent);
+          var handler = this.JSEventsObject.eventHandlers[this.xrData.eventsNamesToIDs[touchEvent.type]];
+          if (handler) handler.eventListenerFunc(touchEvent);
         }
       }
 
@@ -427,20 +429,32 @@ void main()
         Module.WebXR.callHapticPulse = onCallHapticPulse;
       }
     
+      XRManager.prototype.resumeUnity = function (immersive) {
+        if (this.BrowserObject.resumeAsyncCallbacks) {
+          this.BrowserObject.resumeAsyncCallbacks();
+        }
+        // Draw only inside XR animation frames. If Unity resumes with timeout timing,
+        // it never enters the Browser.requestAnimationFrame XR wrapper.
+        if (immersive) _emscripten_set_main_loop_timing(1, 1);
+        this.BrowserObject.mainLoop.resume();
+      };
+
+      XRManager.prototype.reportARFailure = function (error) {
+        console.warn('WebXR AR startup failed', error);
+        document.dispatchEvent(new CustomEvent('practice7-ar-error', { detail: { error: error } }));
+      };
+
       XRManager.prototype.onRequestARSession = function () {
-        if (!this.isARSupported) return;
+        if (!this.isARSupported || this.arRequestPending) return;
+        this.arRequestPending = true;
+        document.dispatchEvent(new CustomEvent('practice7-ar-requesting'));
         if (this.BrowserObject.pauseAsyncCallbacks) {
           this.BrowserObject.pauseAsyncCallbacks();
         }
         this.BrowserObject.mainLoop.pause();
-        var thisXRMananger = this;
-        var tempRender = function () {
-          thisXRMananger.ctx.clearColor(0, 0, 0, 0);
-          thisXRMananger.ctx.clear(thisXRMananger.ctx.COLOR_BUFFER_BIT | thisXRMananger.ctx.DEPTH_BUFFER_BIT);
-        }
-        window.requestAnimationFrame( tempRender );
-        // Practice 7: allow native multi-touch events on the optional AR DOM overlay.
-        var settings = thisXRMananger.gameModule.WebXR.Settings;
+
+        var manager = this;
+        var settings = this.gameModule.WebXR.Settings;
         var sessionOptions = {
           requiredFeatures: settings.ARRequiredReferenceSpace,
           optionalFeatures: settings.AROptionalFeatures
@@ -451,22 +465,34 @@ void main()
           sessionOptions.domOverlay = { root: overlay };
         }
         navigator.xr.requestSession('immersive-ar', sessionOptions).then(function (session) {
+          manager.arRequestPending = false;
           session.isImmersive = true;
           session.isInSession = true;
           session.isAR = true;
           Module.WebXR.xrSession = session;
-          thisXRMananger.xrSession = session;
-          thisXRMananger.onSessionStarted(session);
+          manager.xrSession = session;
           document.dispatchEvent(new CustomEvent('practice7-ar-session', { detail: { session: session } }));
-        }).catch(function (error) {
-          document.dispatchEvent(new CustomEvent('practice7-ar-error', { detail: { error: error } }));
-          if (thisXRMananger.BrowserObject.resumeAsyncCallbacks) {
-            thisXRMananger.BrowserObject.resumeAsyncCallbacks();
+          try {
+            manager.onSessionStarted(session);
+          } catch (error) {
+            manager.failSessionStartup(session, error);
           }
-          thisXRMananger.BrowserObject.mainLoop.resume();
+        }).catch(function (error) {
+          manager.arRequestPending = false;
+          manager.reportARFailure(error);
+          manager.resumeUnity(false);
         });
-      }
-    
+      };
+
+      XRManager.prototype.failSessionStartup = function (session, error) {
+        if (!session.isInSession) return;
+        if (session.isAR) this.reportARFailure(error);
+        var manager = this;
+        session.end().catch(function () {
+          manager.onEndSession({ session: session });
+        });
+      };
+
       XRManager.prototype.onRequestVRSession = function () {
         if (!this.isVRSupported) return;
         if (this.BrowserObject.pauseAsyncCallbacks) {
@@ -507,6 +533,9 @@ void main()
       }
     
       XRManager.prototype.onEndSession = function (xrSessionEvent) {
+        if (!xrSessionEvent.session || !xrSessionEvent.session.isInSession) return;
+        clearTimeout(this.startupTimer);
+        this.startupTimer = null;
         if (xrSessionEvent.session) {
           xrSessionEvent.session.isInSession = false;
           xrSessionEvent.session.removeEventListener('select', this.onInputEvent);
@@ -536,8 +565,13 @@ void main()
         Module.HEAPF32[this.xrData.handLeft.enabledIndex] = 0; // XRHandData.enabled
         Module.HEAPF32[this.xrData.handRight.enabledIndex] = 0; // XRHandData.enabled
 
-        this.gameModule.WebXR.OnEndXR();
+        if (this.didNotifyUnity) this.gameModule.WebXR.OnEndXR();
         this.didNotifyUnity = false;
+        this.xrSession = null;
+        Module.WebXR.xrSession = null;
+        if (xrSessionEvent.session.isAR) {
+          document.dispatchEvent(new CustomEvent('practice7-ar-ended'));
+        }
         var pixelRatio = Module.devicePixelRatio || window.devicePixelRatio || 1;
         this.canvas.width = this.canvas.parentElement.clientWidth * pixelRatio;
         this.canvas.height = this.canvas.parentElement.clientHeight * pixelRatio;
@@ -549,12 +583,7 @@ void main()
         this.ctx.dontClearAlphaOnly = false;
         this.ctx.bindFramebuffer(this.ctx.FRAMEBUFFER, null);
         var thisXRMananger = this;
-        window.setTimeout(function () {
-          if (thisXRMananger.BrowserObject.resumeAsyncCallbacks) {
-            thisXRMananger.BrowserObject.resumeAsyncCallbacks();
-          }
-          thisXRMananger.BrowserObject.mainLoop.resume();
-        });
+        window.setTimeout(function () { thisXRMananger.resumeUnity(false); });
       }
       
       XRManager.prototype.removeRemainingTouches = function () {
@@ -610,12 +639,12 @@ void main()
             Module.HEAPF32[xrData.handLeft.squeezeIndex] = Module.HEAPF32[controller.squeezeIndex]; // XRHandData.squeeze
           }
         } else {
+          if (this.xrSession && this.xrSession.domOverlayState) return;
           var xPercentage = 0.5;
           var yPercentage = 0.5;
           var inputSource = xrInputSourceEvent.inputSource;
           if (inputSource) {
-            if (inputSource.gamepad &&
-                inputSource.gamepad.axes) {
+            if (inputSource.gamepad && inputSource.gamepad.axes.length >= 2) {
               xPercentage = (inputSource.gamepad.axes[0] + 1.0) * 0.5;
               yPercentage = (inputSource.gamepad.axes[1] + 1.0) * 0.5;
             }
@@ -1017,12 +1046,13 @@ void main()
       }
     
       XRManager.prototype.onSessionStarted = function (session) {
+        session.addEventListener('end', this.onEndSession.bind(this), { once: true });
         var webXRSettings = this.gameModule.WebXR.Settings;
         var glLayerOptions = {
           alpha: true,
-          antialias: true,
+          antialias: !session.isAR,
           depth: true,
-          stencil: true
+          stencil: !session.isAR
         };
         if (webXRSettings.UseFramebufferScaleFactor) {
           var scaleFactor = webXRSettings.FramebufferScaleFactor;
@@ -1041,9 +1071,6 @@ void main()
             refSpaceType = webXRSettings.ARRequiredReferenceSpace[0];
             this.ctx.dontClearAlphaOnly = true;
           }
-    
-          var onSessionEnded = this.onEndSession.bind(this);
-          session.addEventListener('end', onSessionEnded);
     
           this.canvas.width = glLayer.framebufferWidth;
           this.canvas.height = glLayer.framebufferHeight;
@@ -1070,25 +1097,37 @@ void main()
           Module.HEAPF32[this.xrData.viewerHitTestPose.frameIndex] = -1; // XRHitPoseData.frame
           Module.HEAPF32[this.xrData.viewerHitTestPose.availableIndex] = 0; // XRHitPoseData.available
         }
-        var thisXRMananger = this;
+        var manager = this;
+        if (session.isAR) {
+          this.startupTimer = window.setTimeout(function () {
+            manager.failSessionStartup(session, new Error('No tracked AR frame was received.'));
+          }, 12000);
+        }
         session.requestReferenceSpace(refSpaceType).then(function (refSpace) {
+          if (!session.isInSession) return;
           session.refSpace = refSpace;
-          var tempRaf = function (time, xrFrame) {
-            if (thisXRMananger.animate(xrFrame))
-            {
-              if (thisXRMananger.BrowserObject.resumeAsyncCallbacks) {
-                thisXRMananger.BrowserObject.resumeAsyncCallbacks();
+          var firstFrame = function (time, xrFrame) {
+            if (!session.isInSession) return;
+            try {
+              if (!manager.animate(xrFrame)) {
+                session.requestAnimationFrame(firstFrame);
+                return;
               }
-              thisXRMananger.BrowserObject.mainLoop.resume();
-            } else {
-              // No XR session yet
-              session.requestAnimationFrame(tempRaf);
+              clearTimeout(manager.startupTimer);
+              manager.startupTimer = null;
+              manager.resumeUnity(true);
+              if (session.isAR)
+                document.dispatchEvent(new CustomEvent('practice7-ar-ready'));
+            } catch (error) {
+              manager.failSessionStartup(session, error);
             }
-          }
-          session.requestAnimationFrame(tempRaf);
+          };
+          session.requestAnimationFrame(firstFrame);
+        }).catch(function (error) {
+          manager.failSessionStartup(session, error);
         });
       }
-    
+
       XRManager.prototype.animate = function (frame) {
         var session = frame.session;
         if (!session) {
@@ -1131,11 +1170,13 @@ void main()
         for (var i = 0; i < pose.views.length; i++) {
           var view = pose.views[i];
           var transformMatrix = view.transform.matrix;
+          var orientation = view.transform.orientation;
           if (view.eye === "left" || view.eye === "none") {
             Module.HEAPF32.set(view.projectionMatrix, Module.XRSharedArrayOffset); // leftProjectionMatrix
-            this.quaternionFromMatrix(0, transformMatrix, xrData.leftViewRotation);
-            xrData.leftViewRotation[0] = -xrData.leftViewRotation[0];
-            xrData.leftViewRotation[1] = -xrData.leftViewRotation[1];
+            xrData.leftViewRotation[0] = -orientation.x;
+            xrData.leftViewRotation[1] = -orientation.y;
+            xrData.leftViewRotation[2] = orientation.z;
+            xrData.leftViewRotation[3] = orientation.w;
             xrData.leftViewPosition[0] = transformMatrix[12];
             xrData.leftViewPosition[1] = transformMatrix[13];
             xrData.leftViewPosition[2] = -transformMatrix[14];
@@ -1143,9 +1184,10 @@ void main()
             Module.HEAPF32.set(xrData.leftViewPosition, Module.XRSharedArrayOffset + 40); // leftViewPosition
           } else if (view.eye === 'right') {
             Module.HEAPF32.set(view.projectionMatrix, Module.XRSharedArrayOffset + 16); // rightProjectionMatrix
-            this.quaternionFromMatrix(0, transformMatrix, xrData.rightViewRotation);
-            xrData.rightViewRotation[0] = -xrData.rightViewRotation[0];
-            xrData.rightViewRotation[1] = -xrData.rightViewRotation[1];
+            xrData.rightViewRotation[0] = -orientation.x;
+            xrData.rightViewRotation[1] = -orientation.y;
+            xrData.rightViewRotation[2] = orientation.z;
+            xrData.rightViewRotation[3] = orientation.w;
             xrData.rightViewPosition[0] = transformMatrix[12];
             xrData.rightViewPosition[1] = transformMatrix[13];
             xrData.rightViewPosition[2] = -transformMatrix[14];
@@ -1209,7 +1251,7 @@ void main()
           for (var i = 0; i < pose.views.length; i++) {
             var view = pose.views[i];
             var viewport = session.renderState.baseLayer.getViewport(view);
-            if (view.eye === 'left') {
+            if (view.eye === 'left' || view.eye === 'none') {
               if (viewport) {
                 leftRect.x = (viewport.x / glLayer.framebufferWidth) * (glLayer.framebufferWidth / this.canvas.width);
                 leftRect.y = (viewport.y / glLayer.framebufferHeight) * (glLayer.framebufferHeight / this.canvas.height);
@@ -1220,7 +1262,7 @@ void main()
                 Module.HEAPF32[Module.XRSharedArrayOffset + 48] = viewport.x;
                 Module.HEAPF32[Module.XRSharedArrayOffset + 49] = viewport.y;
               }
-            } else if (view.eye === 'right' && viewport.width != 0 && viewport.height != 0 && viewport.x != 0) { // Ugly hack for iOS Mozilla WebXR Viewer
+            } else if (view.eye === 'right' && viewport && viewport.width != 0 && viewport.height != 0 && viewport.x != 0) { // Ugly hack for iOS Mozilla WebXR Viewer
               eyeCount = 2;
               if (viewport) {
                 rightRect.x = (viewport.x / glLayer.framebufferWidth) * (glLayer.framebufferWidth / this.canvas.width);

@@ -7,7 +7,7 @@
     <title>WebAR · Взаимодействие с кубом</title>
     <meta name="description" content="">
     <link rel="shortcut icon" href="TemplateData/favicon.ico">
-    <link rel="stylesheet" href="TemplateData/style.css">
+    <link rel="stylesheet" href="TemplateData/style.css?v=0.2">
   </head>
   <body>
     <div id="unity-container">
@@ -30,18 +30,19 @@
       <p>Потяните куб одним пальцем. Изменяйте размер двумя.</p>
       <button type="button">Выйти из AR</button>
     </div>
-    <script src="TemplateData/ar-input.js"></script>
+    <script src="TemplateData/ar-input.js?v=0.2"></script>
     <script>
       var buildUrl = "Build";
-      var loaderUrl = buildUrl + "/WebGL.loader.js";
+      var revision = "?v=" + encodeURIComponent("0.2");
+      var loaderUrl = buildUrl + "/WebGL.loader.js" + revision;
       var config = {
-        dataUrl: buildUrl + "/WebGL.data",
-        frameworkUrl: buildUrl + "/WebGL.framework.js",
-        codeUrl: buildUrl + "/WebGL.wasm",
+        dataUrl: buildUrl + "/WebGL.data" + revision,
+        frameworkUrl: buildUrl + "/WebGL.framework.js" + revision,
+        codeUrl: buildUrl + "/WebGL.wasm" + revision,
         streamingAssetsUrl: "StreamingAssets",
         companyName: "DefaultCompany",
         productName: "WebAR Practice 7",
-        productVersion: "0.1",
+        productVersion: "0.2",
       };
 
       var container = document.querySelector("#unity-container");
@@ -53,18 +54,21 @@
       var unityInstance = null;
       let arSupported = false;
       let vrSupported = false;
+      let arBusy = false;
+      let arError = '';
       const arStatus = document.getElementById('webar-status');
       const enterARButton = document.getElementById('enterar');
       const enterVRButton = document.getElementById('entervr');
 
       function refreshControls() {
-        enterARButton.disabled = !unityInstance || !arSupported;
-        enterVRButton.disabled = !unityInstance || !vrSupported;
+        enterARButton.disabled = !unityInstance || !arSupported || arBusy;
+        enterVRButton.disabled = !unityInstance || !vrSupported || arBusy;
         if (!unityInstance) return;
         const controls = matchMedia('(pointer: coarse)').matches
           ? 'Потяните куб одним пальцем. Изменяйте размер двумя.'
           : 'Перетащите куб мышью. Для масштаба прокрутите колесо во время захвата.';
-        arStatus.textContent = arSupported ? controls : 'AR недоступна в этом браузере. ' + controls;
+        arStatus.textContent = arError || (arBusy ? 'Запуск AR…' :
+          (arSupported ? controls : 'AR недоступна в этом браузере. ' + controls));
       }
       
 
@@ -100,9 +104,22 @@
         refreshControls();
       }, false);
 
+      document.addEventListener('practice7-ar-requesting', () => {
+        arBusy = true;
+        arError = '';
+        refreshControls();
+      });
+      document.addEventListener('practice7-ar-ended', () => {
+        arBusy = false;
+        refreshControls();
+      });
       document.addEventListener('practice7-ar-error', ({ detail }) => {
-        arStatus.textContent = 'AR-сессию не удалось запустить. Проверьте разрешение на использование камеры.';
-        console.warn(detail.error);
+        arBusy = false;
+        const reason = detail.error?.name === 'NotAllowedError'
+          ? 'Проверьте разрешение на использование камеры.'
+          : (detail.error?.message || 'Попробуйте запустить AR ещё раз.');
+        arError = 'Сбой запуска AR. ' + reason;
+        refreshControls();
       });
       enterARButton.addEventListener('click', function () {
         unityInstance.Module.WebXR.toggleAR();

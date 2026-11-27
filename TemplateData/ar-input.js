@@ -3,6 +3,8 @@
 
   const overlay = document.getElementById("webar-overlay");
   const exitButton = overlay.querySelector("button");
+  const instructions = overlay.querySelector("p");
+  const guide = instructions.textContent;
   const pointers = new Map();
   let activeSession = null;
 
@@ -52,6 +54,7 @@
     if (!session.domOverlayState) return;
 
     activeSession = session;
+    instructions.textContent = "Ожидание камеры AR…";
     overlay.hidden = false;
     const clearIfHidden = () => {
       if (session.visibilityState !== "visible") pointers.clear();
@@ -64,6 +67,10 @@
       activeSession = null;
       overlay.hidden = true;
     }, { once: true });
+  });
+
+  document.addEventListener("practice7-ar-ready", () => {
+    if (activeSession) instructions.textContent = guide;
   });
 
   window.addEventListener("resize", () => pointers.clear());
