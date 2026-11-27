@@ -1,0 +1,59 @@
+body { padding: 0; margin: 0 }
+#unity-container { position: absolute }
+#unity-container { width: 100%; height: 100% }
+#unity-canvas { background: #231F20 }
+#unity-loading-bar { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: none }
+#unity-logo { width: 154px; height: 130px; background: url('unity-logo-dark.png') no-repeat center }
+#unity-progress-bar-empty { width: 141px; height: 18px; margin-top: 10px; margin-left: 6.5px; background: url('progress-bar-empty-dark.png') no-repeat center }
+#unity-progress-bar-full { width: 0%; height: 18px; margin-top: 10px; background: url('progress-bar-full-dark.png') no-repeat center }
+#unity-footer { position: fixed; width: 100%; bottom: 0; margin-top: 5px; line-height: 38px; }
+
+#unity-canvas { touch-action: none; }
+#unity-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+  padding: .7rem clamp(.8rem, 3vw, 2rem);
+  box-sizing: border-box;
+  color: #f3f6fa;
+  background: linear-gradient(transparent, #172033 24%);
+}
+#unity-footer button, #webar-overlay button {
+  border: 1px solid #98e5ef;
+  border-radius: .45rem;
+  padding: .55rem .8rem;
+  color: #f3f6fa;
+  background: #1b324b;
+  cursor: pointer;
+  font: 600 .9rem system-ui, sans-serif;
+}
+#unity-footer button:disabled { opacity: .55; cursor: default; }
+#webar-status {
+  margin: 0;
+  max-width: 42rem;
+  font: .875rem/1.4 system-ui, sans-serif;
+  pointer-events: none;
+}
+#webar-overlay {
+  position: fixed;
+  inset: 0;
+  touch-action: none;
+  user-select: none;
+  background: transparent;
+}
+#webar-overlay p, #webar-overlay button {
+  position: absolute;
+  bottom: max(1rem, env(safe-area-inset-bottom));
+}
+#webar-overlay p {
+  pointer-events: none;
+  margin: 0;
+  left: max(1rem, env(safe-area-inset-left));
+  right: max(1rem, env(safe-area-inset-right));
+  bottom: calc(max(1rem, env(safe-area-inset-bottom)) + 3rem);
+  color: white;
+  text-shadow: 0 1px 4px black, 0 0 8px black;
+  font: 600 .9rem/1.35 system-ui, sans-serif;
+}
+#webar-overlay button { right: max(1rem, env(safe-area-inset-right)); }
